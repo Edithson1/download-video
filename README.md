@@ -29,3 +29,4 @@ Inicia el backend en `http://127.0.0.1:8000` siguiendo su README. En este reposi
 - El nombre del archivo se basa en el título que devuelve la plataforma. Los caracteres incompatibles con nombres de archivo se ajustan antes de guardar.
 - TikTok prioriza los formatos sin marca identificados por el extractor. Usa el selector de fragmento para quitar una pantalla final integrada en el video.
 - El navegador carga recursos del sitio y permite conexiones solo a la API configurada. En Render se validan los enlaces y se recodifica la descarga.
+- Si YouTube exige verificar la conexión de Render, **Subir un MP4** permite convertir un archivo original de hasta 80 MB en ese servidor.

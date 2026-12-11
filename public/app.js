@@ -18,17 +18,26 @@ const pasteButton = byId("paste-link");
 const fileFormat = byId("file-format");
 const fileQuality = byId("file-quality");
 const formatHint = byId("format-hint");
+const videoUpload = byId("video-upload");
+const chooseUpload = byId("choose-upload");
 const apiOrigin = document.querySelector('meta[name="recorte-api-origin"]')?.content ?? "";
 
 const maxFull = 600;
 const maxClip = 180;
 const maxFile = 110 * 1024 * 1024;
+const maxUpload = 80 * 1024 * 1024;
+const uploadFormats = {mp4: [null, 1080, 720, 480, 360, 240], mp3: [320, 256, 192, 128, 96, 64]};
 const mediaTypes = {mp4: "video/mp4", mp3: "audio/mpeg"};
 let source = null;
 let searchRequest = null;
 let savedUrl = null;
 
-class MessageError extends Error {}
+class MessageError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
 
 function notice(element, text, kind = "") {
   element.textContent = text;
@@ -52,8 +61,10 @@ function updateQualities() {
   const format = fileFormat.value;
   fileQuality.replaceChildren(...source.formats[format].map((level) => {
     const suffix = format === "mp3" ? " kbps" : "p";
-    return new Option(level === null ? "Automática" : level + suffix, level ?? "");
+    const prefix = source.file && format === "mp4" ? "Hasta " : "";
+    return new Option(level === null ? "Automática" : prefix + level + suffix, level ?? "");
   }));
+  if (source.file && format === "mp3") fileQuality.value = "128";
 }
 
 function formatTime(seconds) {
@@ -95,6 +106,11 @@ function updateSelection() {
 
 function updateMode() {
   byId("clip-controls").hidden = !clipMode.checked || !source;
+  const hasFile = Boolean(source?.file);
+  timeline.hidden = hasFile;
+  byId("time-ruler").hidden = hasFile;
+  startRange.hidden = hasFile;
+  endRange.hidden = hasFile;
   byId("download-label").textContent = clipMode.checked ? "Preparar fragmento" : "Preparar descarga";
   updateSelection();
 }
@@ -103,6 +119,8 @@ function resetSource() {
   searchRequest?.abort();
   searchRequest = null;
   byId("inspect").disabled = !apiOrigin;
+  chooseUpload.disabled = !apiOrigin;
+  videoUpload.value = "";
   byId("inspect").textContent = "Buscar video";
   source = null;
   fieldset.disabled = true;
@@ -117,6 +135,32 @@ function resetSource() {
   dropDownload();
   notice(sourceMessage, apiOrigin ? "" : "El servidor de descargas está pendiente de configuración.");
   notice(exportMessage, "Busca un video para activar la descarga.");
+  updateMode();
+}
+
+function setUploadSource() {
+  const file = videoUpload.files[0];
+  if (!file || !apiOrigin) return;
+  resetSource();
+  url.value = "";
+  if (!/\.(mp4|m4v)$/i.test(file.name) || file.size < 8) {
+    notice(sourceMessage, "Selecciona un archivo MP4 válido.", "error");
+    return;
+  }
+  if (file.size > maxUpload) {
+    notice(sourceMessage, "El archivo MP4 puede pesar hasta 80 MB.", "error");
+    return;
+  }
+  source = {file, duration: null, formats: uploadFormats};
+  updateQualities();
+  byId("video-title").textContent = file.name;
+  byId("video-platform").textContent = "Archivo MP4";
+  byId("video-duration").hidden = true;
+  byId("source-result").hidden = false;
+  startTime.value = "0:00";
+  endTime.value = "0:30";
+  fieldset.disabled = false;
+  notice(exportMessage, "");
   updateMode();
 }
 
@@ -146,12 +190,12 @@ async function waitForBackend(messageElement, signal) {
   }
 }
 
-async function postVideo(path, payload, signal) {
+async function postToBackend(path, {headers, body, signal}) {
   const response = await fetch(apiOrigin + path, {
     mode: "cors",
     method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(payload),
+    headers,
+    body,
     credentials: "omit",
     redirect: "error",
     cache: "no-store",
@@ -159,9 +203,37 @@ async function postVideo(path, payload, signal) {
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new MessageError(error?.message || "El servidor no pudo completar la solicitud.");
+    throw new MessageError(error?.message || "El servidor no pudo completar la solicitud.", error?.error);
   }
   return response;
+}
+
+function postVideo(path, payload, signal) {
+  return postToBackend(path, {
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload), signal,
+  });
+}
+
+function postUploadedFile(file, payload) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(payload)) {
+    if (value !== null) params.set(key, value);
+  }
+  return postToBackend("/api/convert-file?" + params, {
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-Recorte-Filename": encodeURIComponent(file.name),
+    },
+    body: file,
+  });
+}
+
+function errorMessage(error, fallback) {
+  if (!(error instanceof MessageError)) return fallback;
+  if (error.code === "youtube_verification_required") {
+    return error.message + " Si tienes el MP4 original, súbelo para convertirlo en Render.";
+  }
+  return error.message;
 }
 
 async function findVideo(event) {
@@ -198,6 +270,7 @@ async function findVideo(event) {
     byId("video-title").textContent = data.title;
     byId("video-platform").textContent = data.platform;
     byId("video-duration").textContent = formatTime(data.duration);
+    byId("video-duration").hidden = false;
     byId("source-result").hidden = false;
     byId("ruler-end").textContent = formatTime(data.duration);
     startTime.value = "0:00";
@@ -214,7 +287,7 @@ async function findVideo(event) {
     updateMode();
   } catch (error) {
     if (searchRequest === request) {
-      notice(sourceMessage, error instanceof MessageError ? error.message : "No se pudo buscar el video. Inténtalo de nuevo.", "error");
+      notice(sourceMessage, errorMessage(error, "No se pudo buscar el video. Inténtalo de nuevo."), "error");
     }
   } finally {
     if (searchRequest === request) {
@@ -229,7 +302,8 @@ function cutPayload() {
   if (!clipMode.checked) return {};
   const start = rounded(parseTime(startTime.value));
   const end = rounded(parseTime(endTime.value));
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || end > source.duration) {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start
+      || (source.duration !== null && end > source.duration)) {
     throw new MessageError("El inicio debe ser anterior al fin y ambos deben estar dentro del video.");
   }
   if (rounded(end - start) > maxClip) {
@@ -299,10 +373,11 @@ async function prepareDownload(event) {
   if (!source || fieldset.disabled) return;
   const format = fileFormat.value;
   const label = format.toUpperCase();
+  const file = source.file;
   let payload;
   try {
     const quality = fileQuality.value === "" ? null : Number(fileQuality.value);
-    payload = {url: source.url, format, quality, ...cutPayload()};
+    payload = {format, quality, ...cutPayload()};
   } catch (error) {
     notice(exportMessage, error.message, "error");
     return;
@@ -312,13 +387,15 @@ async function prepareDownload(event) {
   url.disabled = true;
   byId("inspect").disabled = true;
   pasteButton.disabled = true;
+  chooseUpload.disabled = true;
   progress.removeAttribute("value");
   progress.hidden = false;
   notice(exportMessage, "Preparando el " + label + ". Esto puede tardar un momento.");
   try {
     await waitForBackend(exportMessage);
-    notice(exportMessage, "Preparando el " + label + ". Esto puede tardar un momento.");
-    const response = await postVideo("/api/download", payload);
+    notice(exportMessage, file ? "Enviando el archivo y preparando el " + label + "…" : "Preparando el " + label + "…");
+    const response = file ? await postUploadedFile(file, payload)
+      : await postVideo("/api/download", {url: source.url, ...payload});
     const blob = await readMedia(response, format);
     savedUrl = URL.createObjectURL(blob);
     saveLink.href = savedUrl;
@@ -328,19 +405,22 @@ async function prepareDownload(event) {
     saveLink.click();
     notice(exportMessage, "Tu " + label + " está listo.", "success");
   } catch (error) {
-    notice(exportMessage, error instanceof MessageError ? error.message : "La descarga se interrumpió. Inténtalo de nuevo.", "error");
+    notice(exportMessage, errorMessage(error, "La descarga se interrumpió. Inténtalo de nuevo."), "error");
   } finally {
     progress.hidden = true;
     fieldset.disabled = false;
     url.disabled = false;
     byId("inspect").disabled = false;
     pasteButton.disabled = false;
+    chooseUpload.disabled = false;
   }
 }
 
 byId("source-form").addEventListener("submit", findVideo);
 byId("export-form").addEventListener("submit", prepareDownload);
 url.addEventListener("input", resetSource);
+chooseUpload.addEventListener("click", () => videoUpload.click());
+videoUpload.addEventListener("change", setUploadSource);
 fileFormat.addEventListener("change", () => {
   clearResult();
   updateQualities();

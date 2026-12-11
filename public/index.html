@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#101314">
   <meta name="recorte-api-origin" content="http://127.0.0.1:8000">
   <meta http-equiv="Content-Security-Policy" content="connect-src http://127.0.0.1:8000">
-  <meta name="description" content="Descarga un video público completo o un fragmento en MP4 o MP3.">
+  <meta name="description" content="Descarga un video público o convierte un MP4 en la nube. Guarda el video o recorta un fragmento en MP4 o MP3.">
   <title>Recorte · Descarga y recorta videos</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
@@ -25,7 +25,7 @@
   <main class="shell">
     <section class="intro" aria-labelledby="page-title">
       <h1 id="page-title">Descarga videos<br class="wide-break"> o <span>recorta un fragmento.</span></h1>
-      <p>Pega el enlace de un video público y descárgalo en MP4 o MP3.</p>
+      <p>Pega un enlace público o sube un video para guardarlo en MP4 o MP3.</p>
     </section>
 
     <div class="workspace">
@@ -52,6 +52,12 @@
             <p id="video-title"></p>
             <p class="source-meta"><span id="video-platform"></span><span id="video-duration"></span></p>
           </div>
+        </div>
+
+        <div class="upload-option">
+          <input id="video-upload" type="file" accept="video/mp4,.mp4,.m4v" hidden>
+          <button type="button" class="button button-secondary" id="choose-upload" aria-describedby="upload-hint" disabled>Subir un MP4</button>
+          <p class="notice" id="upload-hint">Hasta 80 MB. El archivo se convierte en el servidor.</p>
         </div>
 
         <div class="platforms">
@@ -98,7 +104,7 @@
               <div class="timeline-ticks"></div>
               <div class="timeline-selection"></div>
             </div>
-            <div class="time-ruler" aria-hidden="true"><span>0:00</span><span id="ruler-end">--:--</span></div>
+            <div class="time-ruler" id="time-ruler" aria-hidden="true"><span>0:00</span><span id="ruler-end">--:--</span></div>
             <div class="clip-controls" id="clip-controls" hidden>
               <div class="clip-field">
                 <label for="clip-start">Inicio</label>
@@ -126,7 +132,7 @@
     <details class="limits" id="formatos">
       <summary>Límites y formatos</summary>
       <div>
-        <p>Video completo de hasta 10 minutos o fragmentos de hasta 3 minutos. El archivo de origen puede pesar hasta 160 MB. La resolución del MP4 llega hasta 1080p cuando el video lo permite. El MP3 usa el audio disponible.</p>
+        <p>Video completo de hasta 10 minutos o fragmentos de hasta 3 minutos. El origen por enlace puede pesar hasta 160 MB y una carga de MP4 hasta 80 MB. La resolución del MP4 llega hasta 1080p si el video lo permite. El MP3 usa el audio disponible.</p>
         <p>En TikTok se prioriza la versión sin marca si está disponible. Si la pantalla final forma parte del video, puedes recortarla eligiendo un fragmento.</p>
         <p>La página usa el título del video como nombre de descarga y carga únicamente recursos propios.</p>
       </div>

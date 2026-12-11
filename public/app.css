@@ -194,6 +194,9 @@ input::placeholder { color: #96a59d; opacity: 1; }
 }
 .button-secondary:not(:disabled):hover { background: #3e4d44; }
 .button-secondary:disabled { opacity: .72; }
+.upload-option { margin-top: 1.05rem; }
+.upload-option .button-secondary { margin-top: 0; }
+.upload-option .notice { margin-top: .4rem; }
 .button-primary { background: var(--accent); color: #192314; }
 .button-primary:not(:disabled):hover { background: var(--accent-hover); }
 .button-primary:disabled { background: #394b36; color: #cfdbc9; }
