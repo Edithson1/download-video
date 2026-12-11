@@ -2,12 +2,18 @@ import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 
 import imageio_ffmpeg
 from yt_dlp.networking.exceptions import RequestError
 
-from media_worker import SafeRedirect, limited_format, mp4_movie_duration, validate_media_url
-from video_service import VideoError, media_times, parse_share_link, requested_interval, transcode
+from media_worker import (
+    SafeRedirect, available_qualities, available_sources, mp4_movie_duration, select_sources, validate_media_url,
+)
+from video_service import (
+    MAX_SOURCE_BYTES, VideoError, download_disposition, media_times, parse_share_link,
+    requested_export, requested_interval, transcode, valid_media_header,
+)
 
 
 class LinkTests(unittest.TestCase):
@@ -49,8 +55,56 @@ class MediaTests(unittest.TestCase):
             {"format_id": "play_addr", "width": 360, "height": 640, "ext": "mp4",
              "protocol": "https", "url": "https://example.tiktokcdn.com/play/video.mp4"},
         ]
-        chosen, _ = limited_format(formats, 10, "tiktok")
-        self.assertEqual(chosen["format_id"], "play_addr")
+        videos, audio = available_sources(formats, 10, "tiktok")
+        self.assertEqual(available_qualities(videos, audio)["mp4"], [360, 240, 144])
+        chosen = select_sources(videos, audio, "mp4", 360, 10)
+        self.assertEqual(chosen[0][1]["format_id"], "play_addr")
+        self.assertEqual(select_sources(videos, audio, "mp3", 96, 10)[0][1]["format_id"], "play_addr")
+
+    def test_qualities_match_supported_video_and_audio_renditions(self):
+        formats = [
+            {"width": 1920, "height": 1080, "vcodec": "avc1", "acodec": "none", "ext": "mp4",
+             "protocol": "https", "url": "https://example.googlevideo.com/large.mp4",
+             "filesize": MAX_SOURCE_BYTES + 1},
+            {"width": 1280, "height": 720, "vcodec": "avc1", "acodec": "none", "ext": "mp4",
+             "protocol": "https", "url": "https://example.googlevideo.com/video.mp4"},
+            {"vcodec": "none", "acodec": "aac", "abr": 145, "ext": "m4a",
+             "protocol": "https", "url": "https://example.googlevideo.com/audio.m4a"},
+        ]
+        videos, audio = available_sources(formats, 60, "youtube")
+        choices = available_qualities(videos, audio)
+        self.assertEqual(choices["mp4"], [720, 480, 360, 240, 144])
+        self.assertEqual(choices["mp3"], [128, 96, 64, 48, 32])
+        self.assertEqual(select_sources(videos, audio, "mp4", 720, 60), (
+            ("video.source", formats[1]), ("audio.source", formats[2]),
+        ))
+        self.assertEqual(select_sources(videos, audio, "mp3", 96, 60), (("audio.source", formats[2]),))
+        self.assertEqual(available_qualities(videos, [])["mp3"], [])
+
+    def test_tiktok_quality_uses_the_stream_tier_when_post_dimensions_differ(self):
+        video = {"format_id": "h264_540p_561123-0", "width": 576, "height": 1024}
+        self.assertEqual(available_qualities([video], [])["mp4"], [540, 480, 360, 240, 144])
+
+    def test_validates_requested_format_and_quality(self):
+        self.assertEqual(requested_export({}), ("mp4", None))
+        self.assertEqual(requested_export({"format": "mp4", "quality": 576}), ("mp4", 576))
+        self.assertEqual(requested_export({"format": "mp3", "quality": 96}), ("mp3", 96))
+        for fmt, quality in (("html", None), ("mp4", 1440), ("mp3", 720), ("mp4", True)):
+            with self.subTest(fmt=fmt, quality=quality), self.assertRaises(VideoError):
+                requested_export({"format": fmt, "quality": quality})
+
+    def test_download_filename_preserves_unicode_and_removes_invalid_characters(self):
+        title = "Canción de niñez 🎵"
+        header = download_disposition(title, "mp3")
+        self.assertIn('filename="Cancion de ninez.mp3"', header)
+        self.assertEqual(unquote(header.partition("filename*=UTF-8''")[2]), title + ".mp3")
+
+        header = download_disposition('CON.\\clip/\r\n"final".', "mp4")
+        name = unquote(header.partition("filename*=UTF-8''")[2])
+        self.assertEqual(name, "_CON. clip final.mp4")
+        self.assertIn("Pregunta%20con%20emoji", download_disposition("Pregunta ? con emoji 🎵", "mp3"))
+        self.assertNotIn("\n", header)
+        self.assertLessEqual(len(unquote(download_disposition("🎵" * 180, "mp3").split("''")[1]).encode()), 184)
 
     def test_validates_and_bounds_timestamps(self):
         self.assertEqual(requested_interval({"start": 0.1, "end": 180.1}), (0.1, 180.1))
@@ -65,17 +119,47 @@ class MediaTests(unittest.TestCase):
             path = Path(directory)
             subprocess.run([
                 imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=30:duration=4",
+                "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=4",
                 "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-                "-metadata", "comment=source-only-metadata", "-c:v", "libx264", "-c:a", "aac",
+                "-map", "0:v:0", "-metadata", "comment=source-only-metadata", "-c:v", "libx264",
                 "-f", "mp4", str(path / "video.source"),
+                "-map", "1:a:0", "-c:a", "aac", "-f", "ipod", str(path / "audio.source"),
             ], check=True, timeout=15)
-            output, size = transcode(path, {"separate_audio": False, "interval": (1, 2.5)})
+            output, size = transcode(path, {"separate_audio": True, "interval": (1, 2.5), "quality": 144})
             data = output.read_bytes()
             self.assertEqual(len(data), size)
             self.assertEqual(data[4:8], b"ftyp")
             self.assertAlmostEqual(mp4_movie_duration(data), 1.5, delta=0.04)
             self.assertNotIn(b"source-only-metadata", data)
+            playback = subprocess.run([
+                imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin",
+                "-i", str(output), "-f", "null", "-",
+            ], capture_output=True, text=True, check=True, timeout=15)
+            self.assertIn("192x144", playback.stderr)
+            self.assertIn("Audio: aac", playback.stderr)
+
+    def test_exports_the_requested_audio_bitrate_without_source_metadata(self):
+        with TemporaryDirectory(prefix="recorte-test-") as directory:
+            path = Path(directory)
+            subprocess.run([
+                imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                "-metadata", "comment=source-only-metadata", "-c:a", "aac",
+                "-f", "ipod", str(path / "audio.source"),
+            ], check=True, timeout=15)
+            output, size = transcode(path, {"format": "mp3", "quality": 96, "interval": (1, 2.5)})
+            data = output.read_bytes()
+            self.assertEqual(output.suffix, ".mp3")
+            self.assertEqual(len(data), size)
+            self.assertTrue(valid_media_header(data[:4], "mp3"))
+            self.assertEqual(data[2] >> 4, 7)  # MPEG-1 Layer III index for 96 kbps.
+            self.assertNotIn(b"source-only-metadata", data)
+            playback = subprocess.run([
+                imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin",
+                "-i", str(output), "-f", "null", "-",
+            ], capture_output=True, text=True, check=True, timeout=15)
+            duration = playback.stderr.split("Duration: 00:00:", 1)[1].split(",", 1)[0]
+            self.assertAlmostEqual(float(duration), 1.5, delta=0.1)
 
     def test_refuses_to_export_a_nonvideo_file(self):
         with TemporaryDirectory(prefix="recorte-test-") as directory:

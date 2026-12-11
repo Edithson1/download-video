@@ -3,9 +3,10 @@ import math
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import imageio_ffmpeg
 
@@ -14,7 +15,12 @@ MAX_FULL_SECONDS = 600
 MAX_CLIP_SECONDS = 180
 MAX_SOURCE_BYTES = 160 * 1024 * 1024
 MAX_OUTPUT_BYTES = 110 * 1024 * 1024
-VIDEO_FORMAT = "mov,matroska,mpegts,aac"
+INPUT_FORMATS = "mov,matroska,mpegts,aac,mp3,ogg"
+MEDIA_TYPES = {"mp4": "video/mp4", "mp3": "audio/mpeg"}
+MAX_VIDEO_EDGE = 1920
+MAX_VIDEO_QUALITY = 1080
+VIDEO_QUALITIES = (144, 240, 360, 480, 720, MAX_VIDEO_QUALITY)
+AUDIO_QUALITIES = (32, 48, 64, 96, 128, 160, 192, 224, 256, 320)
 WORKER = Path(__file__).with_name("media_worker.py")
 
 PLATFORM_NAMES = {
@@ -24,6 +30,8 @@ PLATFORM_NAMES = {
     "x": "X",
     "facebook": "Facebook",
 }
+UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]+')
+RESERVED_FILENAME = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³]", re.IGNORECASE)
 
 
 class VideoError(Exception):
@@ -133,12 +141,46 @@ def requested_interval(data):
     return start, end
 
 
-def run_worker(link, directory, interval=None, *, download=False):
+def requested_export(data):
+    output_format = data.get("format", "mp4")
+    quality = data.get("quality")
+    if not isinstance(output_format, str) or output_format not in MEDIA_TYPES:
+        raise VideoError("invalid_format", "Elige MP4 o MP3.")
+    if quality is not None and (
+        type(quality) is not int
+        or (output_format == "mp4" and not 2 <= quality <= MAX_VIDEO_QUALITY)
+        or (output_format == "mp3" and quality not in AUDIO_QUALITIES)
+    ):
+        raise VideoError("invalid_quality", "Elige una de las calidades disponibles para el video.")
+    return output_format, quality
+
+
+def download_disposition(title, output_format):
+    def valid_stem(text):
+        clean = UNSAFE_FILENAME.sub(" ", text)
+        if clean != text:
+            clean = " ".join(clean.split())
+        text = clean.strip(" .")
+        text = text.encode("utf-8", errors="ignore")[:180].decode("utf-8", errors="ignore").rstrip(" .")
+        if RESERVED_FILENAME.fullmatch(text.partition(".")[0].rstrip()):
+            text = "_" + text
+        return text or "Video"
+
+    title = unicodedata.normalize("NFC", title)
+    utf8_name = quote(f"{valid_stem(title)}.{output_format}", safe="")
+    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", errors="ignore").decode("ascii")
+    ascii_name = f"{valid_stem(ascii_title)}.{output_format}"
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}'
+
+
+def run_worker(link, directory, interval=None, *, download=False, output_format="mp4", quality=None):
     args = {
         "url": link.url,
         "directory": str(directory),
         "interval": interval,
         "download": download,
+        "format": output_format,
+        "quality": quality,
     }
     try:
         result = subprocess.run(
@@ -160,12 +202,52 @@ def run_worker(link, directory, interval=None, *, download=False):
     return response["data"]
 
 
+def video_output_arguments(quality, duration, separate_audio):
+    quality = quality or MAX_VIDEO_QUALITY
+    # Bound the possible output for long exports, including audio, muxing and encoder overhead.
+    budget = int(MAX_OUTPUT_BYTES * 8 * 0.94 / duration / 1000) - 96
+    rate = min(max(350, quality * 3), budget)
+    scale = (
+        f"scale=w='min(iw,if(gte(iw,ih),{MAX_VIDEO_EDGE},{quality}))'"
+        f":h='min(ih,if(gte(iw,ih),{quality},{MAX_VIDEO_EDGE}))'"
+        ":force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
+    return [
+        "-map", "0:V:0", "-map", "1:a:0" if separate_audio else "0:a:0?",
+        "-vf", scale, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-threads", "2", "-r", "30", "-crf", "24",
+        "-maxrate", f"{rate}k", "-bufsize", f"{2 * rate}k",
+        "-c:a", "aac", "-b:a", "96k", "-ac", "2",
+        "-movflags", "+faststart", "-f", "mp4",
+    ]
+
+
+def valid_media_header(header, output_format):
+    if output_format == "mp4":
+        return header[4:8] == b"ftyp"
+    return (
+        len(header) >= 4 and header[0] == 0xFF
+        and (header[1] & 0xE6) == 0xE2 and header[2] >> 4 not in (0, 15)
+    )
+
+
 def transcode(directory, info):
-    output = directory / "video.mp4"
+    output_format = info.get("format", "mp4")
+    quality = info.get("quality")
+    output = directory / f"export.{output_format}"
     clip_start, clip_end = info["interval"]
-    source_inputs = ["video.source"]
-    if info["separate_audio"]:
-        source_inputs.append("audio.source")
+    duration = clip_end - clip_start
+    if output_format == "mp3":
+        source_inputs = ("audio.source",)
+        output_arguments = [
+            "-map", "0:a:0", "-vn", "-c:a", "libmp3lame",
+            "-b:a", f"{quality or 96}k", "-ar", "44100", "-ac", "2",
+            "-id3v2_version", "0", "-write_id3v1", "0", "-f", "mp3",
+        ]
+    else:
+        separate_audio = info["separate_audio"]
+        source_inputs = ("video.source", "audio.source") if separate_audio else ("video.source",)
+        output_arguments = video_output_arguments(quality, duration, separate_audio)
 
     command = [
         imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error",
@@ -174,31 +256,27 @@ def transcode(directory, info):
     for source in source_inputs:
         command.extend([
             "-ss", f"{clip_start:.3f}",
-            "-protocol_whitelist", "file", "-format_whitelist", VIDEO_FORMAT,
+            "-protocol_whitelist", "file", "-format_whitelist", INPUT_FORMATS,
             "-threads", "2", "-i", str(directory / source),
         ])
-    audio = "1:a:0" if info["separate_audio"] else "0:a:0?"
     command.extend([
-        "-t", f"{clip_end - clip_start:.3f}", "-map", "0:V:0", "-map", audio,
+        "-t", f"{duration:.3f}",
         "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
-        "-vf", "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-        "-threads", "2", "-r", "30", "-crf", "24", "-maxrate", "1300k", "-bufsize", "2600k",
-        "-c:a", "aac", "-b:a", "96k", "-ac", "2",
-        "-movflags", "+faststart", "-f", "mp4", str(output),
+        *output_arguments, str(output),
     ])
     try:
         subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=125)
     except subprocess.TimeoutExpired:
         raise VideoError("timeout", "El video tardó demasiado en convertirse. Prueba con un fragmento más corto.", 504) from None
     except (OSError, subprocess.CalledProcessError):
-        raise VideoError("invalid_media", "El contenido recibido no se pudo convertir a MP4.", 422) from None
+        raise VideoError("invalid_media", f"El contenido recibido no se pudo convertir a {output_format.upper()}.", 422) from None
 
     with output.open("rb") as file:
         size = file.seek(0, 2)
         file.seek(0)
-        if not 1024 <= size <= MAX_OUTPUT_BYTES or file.read(12)[4:8] != b"ftyp":
-            raise VideoError("invalid_media", "El archivo generado no es un MP4 válido dentro del límite.", 422)
+        minimum = 4 if output_format == "mp3" else 1024
+        if not minimum <= size <= MAX_OUTPUT_BYTES or not valid_media_header(file.read(12), output_format):
+            raise VideoError("invalid_media", "El archivo generado no es válido dentro del límite de tamaño.", 422)
     return output, size
 
 

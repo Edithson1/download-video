@@ -9,7 +9,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.requests import ClientDisconnect
 
-from video_service import VideoError, parse_share_link, requested_interval, run_worker, transcode
+from video_service import (
+    MEDIA_TYPES, VideoError, download_disposition, parse_share_link,
+    requested_export, requested_interval, run_worker, transcode,
+)
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -84,9 +87,12 @@ async def inspect_video(request: Request):
         inspect_slots.release()
 
 
-def prepare_video(link, directory, interval):
-    metadata = run_worker(link, directory, interval, download=True)
-    return transcode(directory, metadata)
+def prepare_video(link, directory, interval, output_format, quality):
+    metadata = run_worker(
+        link, directory, interval, download=True, output_format=output_format, quality=quality,
+    )
+    path, size = transcode(directory, metadata)
+    return path, size, download_disposition(metadata["title"], output_format)
 
 
 @app.post("/api/download")
@@ -94,6 +100,7 @@ async def download_video(request: Request):
     payload = await read_payload(request)
     link = parse_share_link(payload.get("url"))
     interval = requested_interval(payload)
+    output_format, quality = requested_export(payload)
     lease = object()
     claim_slot(download_slots, lease)
     temporary = None
@@ -110,7 +117,9 @@ async def download_video(request: Request):
 
     try:
         temporary = TemporaryDirectory(prefix="recorte-")
-        path, size = await to_thread.run_sync(prepare_video, link, Path(temporary.name), interval)
+        path, size, disposition = await to_thread.run_sync(
+            prepare_video, link, Path(temporary.name), interval, output_format, quality,
+        )
     except BaseException:
         if temporary is None:
             download_slots.release_on_behalf_of(lease)
@@ -126,8 +135,8 @@ async def download_video(request: Request):
         finally:
             await cleanup()
 
-    return StreamingResponse(chunks(), media_type="video/mp4", background=BackgroundTask(cleanup), headers={
-        "Content-Disposition": f'attachment; filename="{link.platform}-{"fragmento" if interval else "video"}.mp4"',
+    return StreamingResponse(chunks(), media_type=MEDIA_TYPES[output_format], background=BackgroundTask(cleanup), headers={
+        "Content-Disposition": disposition,
         "X-Video-Length": str(size),
     })
 

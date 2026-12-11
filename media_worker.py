@@ -12,7 +12,10 @@ from yt_dlp.networking._urllib import RedirectHandler, UrllibRH
 from yt_dlp.networking.exceptions import RequestError
 from yt_dlp.utils import DownloadError
 
-from video_service import MAX_SOURCE_BYTES, PLATFORM_NAMES, VideoError, media_times, parse_share_link
+from video_service import (
+    AUDIO_QUALITIES, MAX_SOURCE_BYTES, MAX_VIDEO_EDGE, MAX_VIDEO_QUALITY,
+    PLATFORM_NAMES, VIDEO_QUALITIES, VideoError, media_times, parse_share_link,
+)
 
 
 # The downloader and all redirects use this list, including HLS segments and keys.
@@ -32,7 +35,7 @@ EXTRACTORS = {
 }
 NATIVE_PROTOCOLS = {"https", "m3u8_native", "http_dash_segments"}
 VIDEO_EXTENSIONS = {"mp4", "m4v", "ts", "webm"}
-AUDIO_EXTENSIONS = {"m4a", "mp4", "aac", "webm"}
+AUDIO_EXTENSIONS = {"m4a", "mp4", "aac", "webm", "weba", "mp3", "opus", "ogg"}
 PROBE_BYTES = 1024 * 1024
 
 
@@ -135,7 +138,19 @@ def probe_duration(downloader, info):
     return None
 
 
-def limited_format(formats, duration, platform):
+def source_size(fmt, duration):
+    return fmt.get("filesize") or fmt.get("filesize_approx") or (fmt.get("tbr") or 0) * duration * 125
+
+
+def has_watermark(fmt):
+    return (
+        "watermarked" in (fmt.get("format_note") or "").lower()
+        or fmt.get("format_id") == "download"
+        or "/logo/" in fmt["url"] or "watermark=1" in fmt["url"]
+    )
+
+
+def available_sources(formats, duration, platform):
     eligible = []
     for fmt in formats:
         if fmt.get("protocol") not in NATIVE_PROTOCOLS or not fmt.get("url") or fmt.get("has_drm"):
@@ -144,46 +159,92 @@ def limited_format(formats, duration, platform):
             validate_media_url(fmt["url"])
         except RequestError:
             continue
-        size = fmt.get("filesize") or fmt.get("filesize_approx") or 0
-        if size <= MAX_SOURCE_BYTES:
+        if source_size(fmt, duration) <= MAX_SOURCE_BYTES:
             eligible.append(fmt)
 
     videos = [
         fmt for fmt in eligible
         if fmt.get("ext") in VIDEO_EXTENSIONS and fmt.get("vcodec") != "none"
-        and max(fmt.get("width") or 0, fmt.get("height") or 0) <= 1920
+        and max(fmt.get("width") or 0, fmt.get("height") or 0) <= MAX_VIDEO_EDGE
     ]
-    audio_formats = [
+    audio = [
         fmt for fmt in eligible
-        if fmt.get("ext") in AUDIO_EXTENSIONS and fmt.get("vcodec") == "none"
-        and fmt.get("acodec") != "none"
+        if fmt.get("acodec") != "none"
+        and fmt.get("ext") in (AUDIO_EXTENSIONS if fmt.get("vcodec") == "none" else VIDEO_EXTENSIONS)
+        # TikTok's separate music track may differ from the sound mixed into the video.
+        and (platform != "tiktok" or fmt.get("format_id") != "audio")
     ]
-    if not videos:
-        raise VideoError("no_format", "La red no entregó un formato de video disponible dentro del límite.", 422)
+    if platform == "tiktok":
+        videos = [fmt for fmt in videos if not has_watermark(fmt)] or videos
+        audio = [fmt for fmt in audio if fmt.get("vcodec") == "none" or not has_watermark(fmt)] or audio
+    return videos, audio
 
-    def video_rank(fmt):
-        tracks = fmt.get("format_note") or ""
-        marked = platform == "tiktok" and (
-            "watermarked" in tracks.lower() or fmt.get("format_id") == "download"
-            or "/logo/" in fmt["url"] or "watermark=1" in fmt["url"]
-        )
-        width = fmt.get("width") or fmt.get("height") or 0
-        height = fmt.get("height") or width
-        estimated = (fmt.get("tbr") or 0) * duration * 125
-        size = fmt.get("filesize") or fmt.get("filesize_approx") or estimated
+
+def video_resolution(fmt):
+    resolution = int(min(fmt.get("width") or 0, fmt.get("height") or 0))
+    # Some TikTok renditions share dimensions in the post metadata even when their streams differ.
+    tier = re.search(r"(?:^|[_-])([0-9]{2,4})p(?:[_-]|$)", fmt.get("format_id") or "")
+    if tier:
+        nominal = int(tier[1])
+        resolution = min(resolution, nominal) if resolution else nominal
+    return resolution // 2 * 2
+
+
+def audio_bitrate(fmt):
+    return fmt.get("abr") or (fmt.get("tbr") if fmt.get("vcodec") == "none" else 0) or 0
+
+
+def available_qualities(videos, audio):
+    mp4, mp3 = [], []
+    if videos:
+        resolution = min(MAX_VIDEO_QUALITY, max(map(video_resolution, videos)))
+        if resolution:
+            mp4 = [resolution, *(level for level in reversed(VIDEO_QUALITIES) if level < resolution)]
+        else:
+            mp4 = [None]
+    if audio:
+        bitrate = max(map(audio_bitrate, audio)) or 128
+        mp3 = [rate for rate in reversed(AUDIO_QUALITIES) if rate <= bitrate] or [AUDIO_QUALITIES[0]]
+    return {"mp4": mp4, "mp3": mp3}
+
+
+def compatible_audio(audio, quality):
+    return max(audio, key=lambda fmt: (
+        audio_bitrate(fmt) >= quality, fmt.get("vcodec") == "none",
+        fmt.get("protocol") == "https", fmt.get("ext") in {"m4a", "mp4"},
+        audio_bitrate(fmt),
+    ), default=None)
+
+
+def select_sources(videos, audio, output_format, quality, duration):
+    if output_format == "mp3":
+        return (("audio.source", compatible_audio(audio, quality)),)
+
+    pairs = []
+    for fmt in videos:
+        resolution = video_resolution(fmt)
+        if quality is not None and resolution < quality:
+            continue
+        extra = None
+        if fmt.get("acodec") == "none":
+            remaining = MAX_SOURCE_BYTES - source_size(fmt, duration)
+            extra = compatible_audio([sound for sound in audio if source_size(sound, duration) <= remaining], 96)
+        pairs.append((fmt, extra))
+
+    def rank(pair):
+        fmt, extra = pair
+        resolution = video_resolution(fmt)
         return (
-            not marked, size <= MAX_SOURCE_BYTES, fmt.get("acodec") != "none",
-            min(width, height) <= 720, min(width, height, 720),
-            fmt.get("protocol") == "https", fmt.get("ext") == "mp4",
+            fmt.get("acodec") != "none" or extra is not None,
+            -(resolution - quality) if quality is not None else resolution,
+            fmt.get("protocol") == "https",
+            fmt.get("acodec") != "none",
+            (fmt.get("vcodec") or "").startswith(("avc", "h264")),
+            fmt.get("tbr") or 0,
         )
 
-    video = max(videos, key=video_rank)
-    audio = None
-    if video.get("acodec") == "none" and audio_formats:
-        audio = max(audio_formats, key=lambda fmt: (
-            fmt.get("ext") in {"m4a", "mp4"}, fmt.get("protocol") == "https", fmt.get("abr") or 0,
-        ))
-    return video, audio
+    video, extra = max(pairs, key=rank)
+    return (("video.source", video), ("audio.source", extra)) if extra else (("video.source", video),)
 
 
 def get_public_info(downloader, link):
@@ -239,13 +300,32 @@ def extract(args):
             "duration": duration,
             "platform": PLATFORM_NAMES[link.platform],
         }
+        videos, audio = available_sources(info.get("formats") or [info], info["duration"], link.platform)
+        qualities = available_qualities(videos, audio)
+        if not any(qualities.values()):
+            raise VideoError("no_format", "La red no entregó un formato disponible dentro del límite.", 422)
         if not args["download"]:
-            return result
+            return {**result, "formats": qualities}
 
-        video, audio = limited_format(info.get("formats") or [info], info["duration"], link.platform)
-        for name, fmt in (("video.source", video), ("audio.source", audio)):
-            if fmt is None:
-                continue
+        output_format = args.get("format", "mp4")
+        quality = args.get("quality")
+        choices = qualities[output_format]
+        if not choices:
+            message = (
+                "Este video no tiene una pista de audio disponible." if output_format == "mp3"
+                else "El video no está disponible en MP4."
+            )
+            raise VideoError("unavailable_format", message, 422)
+        if quality is None:
+            # Preserve the 720p automatic cap for callers that omit the resolution.
+            quality = choices[0]
+            if output_format == "mp4" and quality is not None:
+                quality = next(level for level in choices if level <= 720)
+        elif quality not in choices:
+            raise VideoError("unavailable_quality", "Esa calidad ya no está disponible. Vuelve a buscar el video.", 422)
+
+        selected = select_sources(videos, audio, output_format, quality, info["duration"])
+        for name, fmt in selected:
             target = directory / name
             source = {
                 **fmt, "id": info["id"], "extractor_key": info["extractor_key"],
@@ -253,11 +333,14 @@ def extract(args):
             }
             finished, _ = downloader.dl(str(target), source)
             if not finished or not target.is_file():
-                raise VideoError("unavailable", "La plataforma no entregó el archivo de video completo.", 422)
+                raise VideoError("unavailable", "La plataforma no entregó el archivo de origen completo.", 422)
             prior_bytes += target.stat().st_size
             if prior_bytes > MAX_SOURCE_BYTES:
                 raise VideoError("source_size", "El archivo de origen supera el límite de 160 MB.", 422)
-        return {**result, "interval": interval, "separate_audio": audio is not None}
+        return {
+            **result, "interval": interval, "separate_audio": len(selected) > 1,
+            "format": output_format, "quality": quality,
+        }
 
 
 def main():

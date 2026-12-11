@@ -15,10 +15,14 @@ const timeline = byId("timeline");
 const saveLink = byId("save-link");
 const progress = byId("download-progress");
 const pasteButton = byId("paste-link");
+const fileFormat = byId("file-format");
+const fileQuality = byId("file-quality");
+const formatHint = byId("format-hint");
 
 const maxFull = 600;
 const maxClip = 180;
 const maxFile = 110 * 1024 * 1024;
+const mediaTypes = {mp4: "video/mp4", mp3: "audio/mpeg"};
 let source = null;
 let searchRequest = null;
 let savedUrl = null;
@@ -36,6 +40,19 @@ function dropDownload() {
   savedUrl = null;
   saveLink.removeAttribute("href");
   saveLink.hidden = true;
+}
+
+function clearResult() {
+  dropDownload();
+  notice(exportMessage, "");
+}
+
+function updateQualities() {
+  const format = fileFormat.value;
+  fileQuality.replaceChildren(...source.formats[format].map((level) => {
+    const suffix = format === "mp3" ? " kbps" : "p";
+    return new Option(level === null ? "Automática" : level + suffix, level ?? "");
+  }));
 }
 
 function formatTime(seconds) {
@@ -92,6 +109,10 @@ function resetSource() {
   byId("ruler-end").textContent = "--:--";
   fullMode.checked = true;
   fullMode.disabled = false;
+  for (const option of fileFormat.options) option.disabled = false;
+  fileFormat.value = "mp4";
+  fileQuality.replaceChildren(new Option("Busca un video", ""));
+  formatHint.hidden = true;
   dropDownload();
   notice(sourceMessage, "");
   notice(exportMessage, "Busca un video para activar la descarga.");
@@ -131,7 +152,17 @@ async function findVideo(event) {
     if (!Number.isFinite(data.duration) || data.duration <= 0) {
       throw new MessageError("No se pudo determinar cuánto dura el video.");
     }
-    source = {url: link, duration: data.duration};
+    const formats = data.formats;
+    if (!Array.isArray(formats?.mp4) || !Array.isArray(formats?.mp3)
+        || (!formats.mp4.length && !formats.mp3.length)) {
+      throw new MessageError("El video no tiene formatos disponibles para descargar.");
+    }
+    source = {url: link, duration: data.duration, formats};
+    for (const option of fileFormat.options) option.disabled = !formats[option.value].length;
+    fileFormat.value = formats.mp4.length ? "mp4" : "mp3";
+    formatHint.hidden = Boolean(formats.mp3.length);
+    formatHint.textContent = "No hay una pista de audio disponible para MP3.";
+    updateQualities();
     byId("video-title").textContent = data.title;
     byId("video-platform").textContent = data.platform;
     byId("video-duration").textContent = formatTime(data.duration);
@@ -175,16 +206,19 @@ function cutPayload() {
   return {start, end};
 }
 
-async function readMp4(response) {
+async function readMedia(response, format) {
   const size = Number(response.headers.get("X-Video-Length"));
-  if (response.headers.get("Content-Type")?.split(";")[0] !== "video/mp4"
-      || !Number.isInteger(size) || size < 1024 || size > maxFile || !response.body) {
-    throw new MessageError("La respuesta no contiene un archivo MP4 válido.");
+  const mimeType = mediaTypes[format];
+  const minimum = format === "mp3" ? 4 : 1024;
+  const label = format.toUpperCase();
+  if (response.headers.get("Content-Type")?.split(";")[0] !== mimeType
+      || !Number.isInteger(size) || size < minimum || size > maxFile || !response.body) {
+    throw new MessageError("La respuesta no contiene un archivo " + label + " válido.");
   }
   const chunks = [];
   let received = 0;
   const reader = response.body.getReader();
-  notice(exportMessage, "Recibiendo el MP4…");
+  notice(exportMessage, "Recibiendo el " + label + "…");
   progress.max = size;
   progress.value = 0;
   try {
@@ -194,7 +228,7 @@ async function readMp4(response) {
       received += value.byteLength;
       if (received > size) {
         await reader.cancel();
-        throw new MessageError("El tamaño recibido no coincide con el del video.");
+        throw new MessageError("El tamaño recibido no coincide con el del archivo.");
       }
       chunks.push(value);
       progress.value = received;
@@ -202,19 +236,41 @@ async function readMp4(response) {
   } finally {
     reader.releaseLock();
   }
-  if (received !== size) throw new MessageError("El video llegó incompleto. Vuelve a preparar la descarga.");
-  const video = new Blob(chunks, {type: "video/mp4"});
-  const signature = await video.slice(4, 8).text();
-  if (signature !== "ftyp") throw new MessageError("El archivo recibido no es un MP4 válido.");
-  return video;
+  if (received !== size) throw new MessageError("El archivo llegó incompleto. Vuelve a preparar la descarga.");
+  const blob = new Blob(chunks, {type: mimeType});
+  const header = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+  const valid = format === "mp4"
+    ? String.fromCharCode(...header.slice(4, 8)) === "ftyp"
+    : header[0] === 0xff && (header[1] & 0xe6) === 0xe2 && ![0, 15].includes(header[2] >> 4);
+  if (!valid) throw new MessageError("El archivo recibido no es un " + label + " válido.");
+  return blob;
+}
+
+function mediaFilename(response, format) {
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const encoded = disposition.match(/(?:^|;\s*)filename\*=UTF-8''([^;]+)/i)?.[1];
+  const fallback = disposition.match(/(?:^|;\s*)filename="([^"]+)"/i)?.[1];
+  let name = fallback;
+  if (encoded) {
+    try {
+      name = decodeURIComponent(encoded);
+    } catch {
+      // Keep the ASCII name when a client cannot read the UTF-8 value.
+    }
+  }
+  if (name?.endsWith("." + format) && !/[<>:"/\\|?*\x00-\x1f\x7f]/.test(name)) return name;
+  return "Recorte." + format;
 }
 
 async function prepareDownload(event) {
   event.preventDefault();
   if (!source || fieldset.disabled) return;
+  const format = fileFormat.value;
+  const label = format.toUpperCase();
   let payload;
   try {
-    payload = {url: source.url, ...cutPayload()};
+    const quality = fileQuality.value === "" ? null : Number(fileQuality.value);
+    payload = {url: source.url, format, quality, ...cutPayload()};
   } catch (error) {
     notice(exportMessage, error.message, "error");
     return;
@@ -226,17 +282,17 @@ async function prepareDownload(event) {
   pasteButton.disabled = true;
   progress.removeAttribute("value");
   progress.hidden = false;
-  notice(exportMessage, "Preparando el MP4. Esto puede tardar un momento.");
+  notice(exportMessage, "Preparando el " + label + ". Esto puede tardar un momento.");
   try {
     const response = await postVideo("/api/download", payload);
-    const blob = await readMp4(response);
-    const filename = response.headers.get("Content-Disposition")?.match(/"([a-z]+-(?:video|fragmento)\.mp4)"/);
+    const blob = await readMedia(response, format);
     savedUrl = URL.createObjectURL(blob);
     saveLink.href = savedUrl;
-    saveLink.download = filename?.[1] || "recorte.mp4";
+    saveLink.download = mediaFilename(response, format);
+    saveLink.textContent = "Guardar " + label + " de nuevo";
     saveLink.hidden = false;
     saveLink.click();
-    notice(exportMessage, "Tu MP4 está listo.", "success");
+    notice(exportMessage, "Tu " + label + " está listo.", "success");
   } catch (error) {
     notice(exportMessage, error instanceof MessageError ? error.message : "La descarga se interrumpió. Inténtalo de nuevo.", "error");
   } finally {
@@ -251,15 +307,30 @@ async function prepareDownload(event) {
 byId("source-form").addEventListener("submit", findVideo);
 byId("export-form").addEventListener("submit", prepareDownload);
 url.addEventListener("input", resetSource);
-fullMode.addEventListener("change", updateMode);
-clipMode.addEventListener("change", updateMode);
-startTime.addEventListener("input", updateSelection);
-endTime.addEventListener("input", updateSelection);
+fileFormat.addEventListener("change", () => {
+  clearResult();
+  updateQualities();
+});
+fileQuality.addEventListener("change", clearResult);
+for (const mode of [fullMode, clipMode]) {
+  mode.addEventListener("change", () => {
+    clearResult();
+    updateMode();
+  });
+}
+for (const input of [startTime, endTime]) {
+  input.addEventListener("input", () => {
+    clearResult();
+    updateSelection();
+  });
+}
 startRange.addEventListener("input", () => {
+  clearResult();
   startTime.value = formatTime(Number(startRange.value));
   updateSelection();
 });
 endRange.addEventListener("input", () => {
+  clearResult();
   endTime.value = formatTime(Number(endRange.value));
   updateSelection();
 });

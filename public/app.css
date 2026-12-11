@@ -22,7 +22,7 @@ body {
   background: radial-gradient(ellipse 58rem 31rem at 77% 3%, #213022 0%, transparent 75%), var(--background);
 }
 
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button, summary { cursor: pointer; }
 a { color: inherit; }
 button:disabled { cursor: default; }
@@ -154,15 +154,6 @@ button:disabled { cursor: default; }
   inset: .51rem .66rem;
   border-inline: 1.4px solid currentColor;
 }
-.format {
-  margin-left: auto;
-  border: 1px solid #607056;
-  border-radius: .3rem;
-  padding: .09rem .38rem;
-  color: #d7e8c9;
-  font: .76rem / 1.5 ui-monospace, Consolas, monospace;
-}
-
 #source-form > label, .clip-field > label { display: block; margin-bottom: .44rem; font-size: .91rem; }
 .url-field { display: flex; gap: .42rem; min-height: 3.4rem; }
 .url-field input, .clip-field input:not([type="range"]) {
@@ -286,6 +277,36 @@ fieldset { padding: 0; margin: 0; min-inline-size: 0; border: 0; }
 }
 .mode-picker input:checked + span { color: var(--ink); background: #364539; font-weight: 650; }
 .mode-picker input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+.export-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .45rem .65rem;
+  margin-top: 1rem;
+}
+.export-options label { display: block; margin-bottom: .35rem; font-size: .91rem; }
+.select-box { position: relative; }
+.select-box::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: .84rem;
+  width: .42rem;
+  height: .42rem;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+.select-box select {
+  appearance: none;
+  width: 100%;
+  color: var(--ink);
+  background: #121716;
+  border: 1px solid #4a5852;
+  border-radius: .55rem;
+  padding: .58rem 1.7rem .58rem .73rem;
+}
+.select-box select:disabled { color: var(--muted); }
 .timeline {
   position: relative;
   height: 2.12rem;
