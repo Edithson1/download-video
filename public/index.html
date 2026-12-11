@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101314">
+  <meta name="description" content="Descarga videos públicos o guarda un fragmento en MP4.">
+  <title>Recorte · Descarga y recorta videos</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="/" aria-label="Recorte, inicio">
+        <span class="brand-icon" aria-hidden="true"><i></i></span>
+        Recorte
+      </a>
+      <a class="help-link" href="#formatos">Límites y formatos</a>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="page-title">
+      <h1 id="page-title">Descarga videos<br class="wide-break"> o <span>recorta un fragmento.</span></h1>
+      <p>Pega el enlace de un video público y guárdalo en MP4.</p>
+    </section>
+
+    <div class="workspace">
+      <section class="panel source-panel" aria-labelledby="source-title">
+        <div class="panel-heading">
+          <span class="heading-icon link-icon" aria-hidden="true"></span>
+          <h2 id="source-title">Video de origen</h2>
+        </div>
+        <form id="source-form" method="post" action="/api/inspect">
+          <label for="video-url">Enlace compartido</label>
+          <div class="url-field">
+            <input id="video-url" name="url" type="url" inputmode="url" autocomplete="off"
+              autocapitalize="none" spellcheck="false" placeholder="https://…" maxlength="2048" required
+              aria-describedby="source-message">
+            <button type="button" class="paste-button" id="paste-link" hidden>Pegar</button>
+          </div>
+          <button type="submit" class="button button-secondary" id="inspect">Buscar video</button>
+        </form>
+        <p class="notice" id="source-message" aria-live="polite" hidden></p>
+
+        <div class="source-result" id="source-result" hidden>
+          <span class="media-icon" aria-hidden="true"></span>
+          <div class="source-info">
+            <p id="video-title"></p>
+            <p class="source-meta"><span id="video-platform"></span><span id="video-duration"></span></p>
+          </div>
+        </div>
+
+        <div class="platforms">
+          <p>Redes compatibles</p>
+          <ul aria-label="Redes compatibles">
+            <li>TikTok</li><li>YouTube</li><li>Instagram</li><li>X</li><li>Facebook</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="panel export-panel" aria-labelledby="export-title">
+        <div class="panel-heading">
+          <span class="heading-icon film-icon" aria-hidden="true"></span>
+          <h2 id="export-title">Tu descarga</h2>
+          <span class="format">MP4</span>
+        </div>
+        <form id="export-form" method="post" action="/api/download">
+          <fieldset id="export-fields" disabled>
+            <legend class="sr-only">Tipo de descarga</legend>
+            <div class="mode-picker">
+              <label><input type="radio" name="mode" value="full" id="mode-full" checked><span>Video completo</span></label>
+              <label><input type="radio" name="mode" value="clip" id="mode-clip"><span>Fragmento</span></label>
+            </div>
+            <div class="timeline" id="timeline" aria-hidden="true">
+              <div class="timeline-ticks"></div>
+              <div class="timeline-selection"></div>
+            </div>
+            <div class="time-ruler" aria-hidden="true"><span>0:00</span><span id="ruler-end">--:--</span></div>
+            <div class="clip-controls" id="clip-controls" hidden>
+              <div class="clip-field">
+                <label for="clip-start">Inicio</label>
+                <input id="clip-start" value="0:00" autocomplete="off" spellcheck="false" aria-describedby="cut-hint">
+                <input id="start-range" type="range" aria-label="Ajustar inicio" min="0" max="60" step="any" value="0">
+              </div>
+              <div class="clip-field">
+                <label for="clip-end">Fin</label>
+                <input id="clip-end" value="0:30" autocomplete="off" spellcheck="false" aria-describedby="cut-hint">
+                <input id="end-range" type="range" aria-label="Ajustar fin" min="0" max="60" step="any" value="30">
+              </div>
+              <p class="cut-hint" id="cut-hint">Usa segundos o mm:ss. Máximo 3 minutos por fragmento.</p>
+            </div>
+            <button type="submit" class="button button-primary" id="download"><span id="download-label">Preparar descarga</span></button>
+          </fieldset>
+        </form>
+        <div class="download-feedback">
+          <p class="notice default-notice" id="export-message" aria-live="polite">Busca un video para activar la descarga.</p>
+          <progress id="download-progress" hidden aria-label="Progreso de descarga"></progress>
+          <a class="save-link" id="save-link" hidden>Guardar MP4 de nuevo</a>
+        </div>
+      </section>
+    </div>
+
+    <details class="limits" id="formatos">
+      <summary>Límites y formatos</summary>
+      <div>
+        <p>Video completo de hasta 10 minutos o fragmentos de hasta 3 minutos. El archivo de origen puede pesar hasta 160 MB. El MP4 de salida tiene un máximo de 1280 píxeles en su lado más largo.</p>
+        <p>En TikTok se prioriza la versión sin marca si está disponible. Si la pantalla final forma parte del video, puedes recortarla eligiendo un fragmento.</p>
+        <p>El servidor convierte los archivos a MP4. La página no carga anuncios ni reproductores externos.</p>
+      </div>
+    </details>
+  </main>
+</body>
+</html>
