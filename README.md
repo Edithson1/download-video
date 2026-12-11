@@ -13,7 +13,7 @@ Importa `Edithson1/download-video`, rama `main`, con el directorio raíz `./`. U
 | Install Command | Vacío |
 
 1. Si ya tienes un dominio de Vercel para Recorte, úsalo como origen del frontend. Si es un proyecto nuevo, el primer despliegue te asigna el dominio y muestra que la API está pendiente de conexión.
-2. Despliega la API [en Render](https://github.com/Edithson1/download-video-back#despliegue-en-render) y configura `FRONTEND_ORIGINS` con el dominio de Vercel, por ejemplo `https://download-video.vercel.app`.
+2. Despliega la API [en Render](https://github.com/Edithson1/download-video-back#despliegue-en-render) y configura `FRONTEND_ORIGINS` con la URL que abre el botón **Visit** en tu proyecto de Vercel.
 3. En Vercel, abre **Settings → Environment Variables** y define `RENDER_API_URL` con la URL HTTPS exacta del servicio de Render. Vuelve a desplegar el frontend para que la compilación incorpore la URL.
 
 El frontend consulta la API de Render desde el navegador. Para usar un dominio adicional, agrégalo a `FRONTEND_ORIGINS` como un origen separado por comas.
