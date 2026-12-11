@@ -18,6 +18,7 @@ const pasteButton = byId("paste-link");
 const fileFormat = byId("file-format");
 const fileQuality = byId("file-quality");
 const formatHint = byId("format-hint");
+const apiOrigin = document.querySelector('meta[name="recorte-api-origin"]')?.content ?? "";
 
 const maxFull = 600;
 const maxClip = 180;
@@ -101,7 +102,7 @@ function updateMode() {
 function resetSource() {
   searchRequest?.abort();
   searchRequest = null;
-  byId("inspect").disabled = false;
+  byId("inspect").disabled = !apiOrigin;
   byId("inspect").textContent = "Buscar video";
   source = null;
   fieldset.disabled = true;
@@ -114,13 +115,40 @@ function resetSource() {
   fileQuality.replaceChildren(new Option("Busca un video", ""));
   formatHint.hidden = true;
   dropDownload();
-  notice(sourceMessage, "");
+  notice(sourceMessage, apiOrigin ? "" : "El servidor de descargas está pendiente de configuración.");
   notice(exportMessage, "Busca un video para activar la descarga.");
   updateMode();
 }
 
+async function waitForBackend(messageElement, signal) {
+  const deadline = Date.now() + 75_000;
+  for (;;) {
+    signal?.throwIfAborted();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new MessageError("El servidor de descargas no respondió. Inténtalo de nuevo en un momento.");
+    }
+    const timeout = AbortSignal.timeout(Math.min(remaining, 6000));
+    try {
+      const response = await fetch(apiOrigin + "/health", {
+        credentials: "omit", cache: "no-store", redirect: "error",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      if (response.ok && response.headers.get("Content-Type")?.startsWith("application/json")) {
+        const health = await response.json();
+        if (health.status === "ok") return;
+      }
+    } catch {
+      signal?.throwIfAborted();
+    }
+    notice(messageElement, "Iniciando el servidor de descargas…");
+    await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, 3500)));
+  }
+}
+
 async function postVideo(path, payload, signal) {
-  const response = await fetch(path, {
+  const response = await fetch(apiOrigin + path, {
+    mode: "cors",
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify(payload),
@@ -138,6 +166,7 @@ async function postVideo(path, payload, signal) {
 
 async function findVideo(event) {
   event.preventDefault();
+  if (!apiOrigin) return;
   const link = url.value.trim();
   resetSource();
   const request = new AbortController();
@@ -146,6 +175,9 @@ async function findVideo(event) {
   byId("inspect").disabled = true;
   notice(sourceMessage, "Buscando el video en la plataforma…");
   try {
+    await waitForBackend(sourceMessage, request.signal);
+    request.signal.throwIfAborted();
+    notice(sourceMessage, "Buscando el video en la plataforma…");
     const response = await postVideo("/api/inspect", {url: link}, request.signal);
     const data = await response.json();
     if (searchRequest !== request) return;
@@ -284,6 +316,8 @@ async function prepareDownload(event) {
   progress.hidden = false;
   notice(exportMessage, "Preparando el " + label + ". Esto puede tardar un momento.");
   try {
+    await waitForBackend(exportMessage);
+    notice(exportMessage, "Preparando el " + label + ". Esto puede tardar un momento.");
     const response = await postVideo("/api/download", payload);
     const blob = await readMedia(response, format);
     savedUrl = URL.createObjectURL(blob);
@@ -352,3 +386,5 @@ if (navigator.clipboard?.readText) {
     url.focus();
   });
 }
+
+resetSource();

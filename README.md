@@ -1,24 +1,26 @@
-# Recorte
+# Recorte · Frontend
 
-Página en español para descargar un video público o un fragmento como MP4 o MP3. Acepta enlaces de videos de TikTok, YouTube (incluidos Shorts), Instagram, X y Facebook.
+Página estática para descargar un video público o un fragmento como MP4 o MP3. Acepta enlaces de TikTok, YouTube (incluidos Shorts), Instagram, X y Facebook. El procesamiento se ejecuta en la API del repositorio [Edithson1/download-video-back](https://github.com/Edithson1/download-video-back).
 
 ## Vercel
 
-Importa `Edithson1/download-video` desde **Add New → Project** en Vercel. Usa la raíz del repositorio y selecciona el preset **FastAPI** si Vercel solicita uno. El servicio usa Python 3.13 y Vercel instala las dependencias de `requirements.txt`. Conserva Fluid Compute para que `/api/download` tenga hasta 300 segundos. El proyecto funciona con las variables de entorno que Vercel configura por defecto.
+Importa `Edithson1/download-video`, rama `main`, con el directorio raíz `./`. Usa el preset **Other** para el sitio estático. `vercel.json` configura estos valores.
 
-Tras desplegar, pega el enlace de un video público y prueba un fragmento corto. La disponibilidad de cada enlace depende de lo que su plataforma entregue al servidor. Una publicación eliminada, privada o bloqueada a la red de Vercel devuelve un mensaje en la página.
+| Ajuste | Valor |
+| --- | --- |
+| Build Command | `node scripts/build.mjs` |
+| Output Directory | `dist` |
+| Install Command | Vacío |
+
+1. Si ya tienes un dominio de Vercel para Recorte, úsalo como origen del frontend. Si es un proyecto nuevo, el primer despliegue te asigna el dominio y muestra que la API está pendiente de conexión.
+2. Despliega la API [en Render](https://github.com/Edithson1/download-video-back#despliegue-en-render) y configura `FRONTEND_ORIGINS` con el dominio de Vercel, por ejemplo `https://download-video.vercel.app`.
+3. En Vercel, abre **Settings → Environment Variables** y define `RENDER_API_URL` con la URL HTTPS exacta del servicio de Render. Vuelve a desplegar el frontend para que la compilación incorpore la URL.
+
+El frontend consulta la API de Render desde el navegador. Para usar un dominio adicional, agrégalo a `FRONTEND_ORIGINS` como un origen separado por comas.
 
 ## Ejecución local
 
-```powershell
-py -3.13 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe -m uvicorn app:app
-```
-
-Abre `http://127.0.0.1:8000/`.
-
-Las pruebas reproducibles de enlaces, redirecciones y conversión se ejecutan con `.venv\Scripts\python.exe -m unittest discover -s tests`.
+Inicia el backend en `http://127.0.0.1:8000` siguiendo su README. En este repositorio ejecuta `py -3.13 -m http.server 4173 --bind 127.0.0.1 --directory public` y abre `http://127.0.0.1:4173`.
 
 ## Formato y controles
 
@@ -26,16 +28,4 @@ Las pruebas reproducibles de enlaces, redirecciones y conversión se ejecutan co
 - El MP4 usa H.264, con audio AAC cuando existe una pista compatible. El selector ofrece resoluciones de hasta 1080p según el origen. El MP3 permite elegir la tasa de bits del audio disponible y muestra opciones estándar cuando la plataforma omite la tasa de origen.
 - El nombre del archivo se basa en el título que devuelve la plataforma. Los caracteres incompatibles con nombres de archivo se ajustan antes de guardar.
 - TikTok prioriza los formatos sin marca identificados por el extractor. Usa el selector de fragmento para quitar una pantalla final integrada en el video.
-- La página carga sus propios recursos. El servidor valida los enlaces y las redirecciones HTTPS, restringe el acceso a plataformas y CDN permitidas y elimina los temporales al terminar. FFmpeg procesa archivos locales, recodifica las pistas seleccionadas y descarta metadatos, subtítulos y pistas adjuntas.
-
-## API
-
-| Método y ruta | Entrada JSON | Respuesta |
-| --- | --- | --- |
-| `POST /api/inspect` | `{"url":"https://youtu.be/…"}` | Título, plataforma, duración en segundos y `formats` con las calidades por formato. |
-| `POST /api/download` | `{"url":"https://youtu.be/…","format":"mp4","quality":720}` | MP4 completo de hasta 720p por streaming. |
-| `POST /api/download` | `{"url":"https://youtu.be/…","format":"mp3","quality":96,"start":15.5,"end":30}` | MP3 a 96 kbps del intervalo en segundos. |
-
-`format` es opcional y su valor predeterminado es `mp4`. `quality` es una de las calidades devueltas por `formats`. Si se omite o vale `null`, se aplica una calidad automática. La respuesta incluye el nombre del archivo en `Content-Disposition`.
-
-Los errores esperados devuelven un objeto JSON con `error` (código) y `message` (texto en español). Un enlace o intervalo inválido da 400, un video o formato inaccesible da 422, una instancia ocupada da 503 y un procesamiento agotado da 504.
+- El navegador carga recursos del sitio y permite conexiones solo a la API configurada. En Render se validan los enlaces y se recodifica la descarga.
